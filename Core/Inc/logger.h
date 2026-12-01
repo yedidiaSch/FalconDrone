@@ -45,6 +45,9 @@ void Log_ProcessQueue(void);
  * This function copies the message to the queue and returns immediately.
  * The actual UART transmission happens in a separate low-priority task.
  * 
+ * In MAVLink telemetry mode (mav_link.h) the text is sent as STATUSTEXT
+ * instead of raw characters.
+ *
  * @param msg Null-terminated string to log.
  * @return true if message was queued, false if queue is full.
  */
@@ -58,6 +61,21 @@ bool Log_Print(const char* msg);
  * @return true if message was queued, false if queue is full.
  */
 bool Log_Printf(const char* fmt, ...);
+
+/**
+ * @brief Queue a prepared message as is (binary-safe, e.g. a MAVLink frame).
+ *
+ * Bypasses the MAVLink STATUSTEXT routing. Non-blocking.
+ *
+ * @param msg Message with len bytes of data (1..LOG_MSG_MAX_LEN).
+ * @return true if queued, false if the queue is full or len is invalid.
+ */
+bool Log_Enqueue(const LogMessage_t *msg);
+
+/**
+ * @brief Number of free slots in the log queue.
+ */
+uint32_t Log_QueueSpace(void);
 
 /**
  * @brief Signal that DMA transmission is complete.

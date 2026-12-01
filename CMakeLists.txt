@@ -72,6 +72,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/rc_service.c
     Core/Src/tune_seq.c
     Core/Src/tuning.c
+    Core/Src/mav_link.c
     shared/rc_protocol/src/rc_frame.c
     # Add user sources here
 )
@@ -126,11 +127,23 @@ else()
 endif()
 message(STATUS "FalconDrone board: ${FALCON_BOARD} (IMU ${board_imu}, radio ${board_radio})")
 
+# USART2 telemetry at boot: CSV (telemetry.py, tuning tools) or MAVLINK
+# (QGroundControl / pymavlink). Either way it can be switched at runtime:
+# '$M' -> MAVLink, parameter TEL_MODE=0 -> CSV.
+set(FALCON_TELEM "CSV" CACHE STRING "Boot telemetry mode on USART2: CSV or MAVLINK")
+set_property(CACHE FALCON_TELEM PROPERTY STRINGS CSV MAVLINK)
+if(FALCON_TELEM STREQUAL "MAVLINK")
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE FALCON_TELEM_MAVLINK)
+elseif(NOT FALCON_TELEM STREQUAL "CSV")
+    message(FATAL_ERROR "FALCON_TELEM must be CSV or MAVLINK, got '${FALCON_TELEM}'")
+endif()
+
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
     shared/rc_protocol/include
     shared/nrf24/include
+    Middlewares/Third_Party/mavlink
 )
 
 # Add project symbols (macros)

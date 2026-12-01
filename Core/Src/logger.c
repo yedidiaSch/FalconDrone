@@ -6,6 +6,7 @@
  */
 
 #include "logger.h"
+#include "mav_link.h"
 #include "usart.h"
 #include "cmsis_os2.h"
 #include <string.h>
@@ -62,6 +63,12 @@ bool Log_Print(const char* msg)
     memcpy(logMsg.data, msg, len);
     logMsg.data[len] = '\0';
     logMsg.len = (uint16_t)len;
+
+    /* MAVLink mode: text would corrupt the binary stream — send STATUSTEXT. */
+    if (Mav_IsActive()) {
+        Mav_SendText(logMsg.data);
+        return true;
+    }
     
     /* Try to queue the message (don't wait if full - drop message) */
     if (osMessageQueuePut(logQueueHandle, &logMsg, 0, 0) == osOK) {
@@ -92,13 +99,37 @@ bool Log_Printf(const char* fmt, ...)
     }
     
     logMsg.len = (uint16_t)len;
-    
+
+    if (Mav_IsActive()) {
+        Mav_SendText(logMsg.data);
+        return true;
+    }
+
     /* Try to queue the message */
     if (osMessageQueuePut(logQueueHandle, &logMsg, 0, 0) == osOK) {
         return true;
     }
     
     return false;
+}
+
+/**
+ * @brief Queue a prepared (possibly binary) message as is.
+ */
+bool Log_Enqueue(const LogMessage_t *msg)
+{
+    if (msg->len == 0u || msg->len > LOG_MSG_MAX_LEN) {
+        return false;
+    }
+    return osMessageQueuePut(logQueueHandle, msg, 0, 0) == osOK;
+}
+
+/**
+ * @brief Free slots in the log queue.
+ */
+uint32_t Log_QueueSpace(void)
+{
+    return osMessageQueueGetSpace(logQueueHandle);
 }
 
 /**

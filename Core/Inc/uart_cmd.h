@@ -31,6 +31,9 @@ extern "C" {
  *                     (default 3) — ARMED, props on a rig (tuning.h)
  *   $x                stop the step test
  *   $l1 r / $l0       fast tuning log on (axis r|p|y) / off
+ *   $M                switch USART2 to MAVLink (mav_link.h). From then on
+ *                     every byte goes to the MAVLink parser and none of the
+ *                     commands here work; set TEL_MODE=0 to come back.
  *
  * Arming stays physical (controller ARM switch or B1 hold) — there is no
  * arm command.

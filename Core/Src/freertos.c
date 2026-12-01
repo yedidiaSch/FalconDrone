@@ -32,6 +32,7 @@
 #include "flight_ctrl.h"
 #include "flight_input.h"
 #include "uart_cmd.h"
+#include "mav_link.h"
 #include "arming.h"
 #include "rc_service.h"
 #include "tuning.h"
@@ -342,6 +343,7 @@ static ArmState_t pilot_and_arming(uint32_t now_ms, const IMUData *imu, PilotInp
         }
     }
     UartCmd_Poll(arm, now_ms);
+    Mav_Poll(arm, now_ms);
     return arm;
 }
 
@@ -349,6 +351,7 @@ static void ControlTask_Run(void)
 {
     FlightCtrl_Init();
     ESC_Init();
+    Mav_Init();
 
     /* Hold idle pulse while ESCs run their startup beep sequence. */
     osDelay(ESC_ARM_DELAY_MS);
@@ -385,6 +388,10 @@ static void ControlTask_Run(void)
             FlightCtrl_Idle(NULL);
             FlightInput_Reset();
             s_reported_throttle_us = ESC_MIN_US;
+            if (Mav_IsActive()) {
+                const uint16_t idle[4] = { ESC_MIN_US, ESC_MIN_US, ESC_MIN_US, ESC_MIN_US };
+                Mav_Tick(now, arm, NULL, idle);   /* heartbeat keeps going, state CRITICAL */
+            }
             continue;
         }
 
@@ -421,6 +428,12 @@ static void ControlTask_Run(void)
         s_reported_throttle_us = (uint16_t)cmd.throttle_us;
 
         ESC_SetAllMotors(motors[0], motors[1], motors[2], motors[3]);
+
+        /* MAVLink mode: the streams replace the CSV and the tuning log. */
+        if (Mav_IsActive()) {
+            Mav_Tick(now, arm, &s, motors);
+            continue;
+        }
 
         /* Tuning log (100 Hz, one axis) replaces the CSV while it is on. */
         if (Tuning_Log(now, &s, &cmd, &dbg, motors)) {

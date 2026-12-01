@@ -3,6 +3,7 @@
 #include "flight_ctrl.h"
 #include "flight_input.h"
 #include "logger.h"
+#include "mav_link.h"
 #include "rc_service.h"
 #include "rc_radio.h"
 #include "tuning.h"
@@ -25,6 +26,14 @@ static volatile uint8_t s_line_ready;
 
 void UartCmd_OnRxByte(uint8_t byte)
 {
+    /* MAVLink mode: every byte belongs to the MAVLink parser. The single-byte
+     * shortcuts below must not run — 'd' (0x64) and ' ' (0x20) occur at
+     * random inside binary frames and would disarm mid-flight. */
+    if (Mav_IsActive()) {
+        Mav_OnRxByte(byte);
+        return;
+    }
+
     if (!s_in_line) {
         if (byte == '$') {
             s_in_line = 1;
@@ -205,6 +214,14 @@ static void cmd_step_test(const char *arg, ArmState_t arm, uint32_t now_ms)
     Tuning_Start(axis, amp, (uint16_t)step_ms, (uint8_t)reps, arm, now_ms);
 }
 
+/* $M: switch USART2 to MAVLink. Back to CSV: parameter TEL_MODE = 0. */
+static void cmd_mavlink(void)
+{
+    Tuning_SetLog(false, FLIGHT_AXIS_NONE);   /* its CSV lines can't go out as MAVLink */
+    Log_Print("[MAV] switching to MAVLink v2 (sysid 1). Back to CSV: set TEL_MODE=0 or reset.\r\n");
+    Mav_SetActive(true);
+}
+
 /* $l1 [r|p|y] / $l0 */
 static void cmd_tune_log(const char *arg)
 {
@@ -243,6 +260,7 @@ void UartCmd_Poll(ArmState_t arm, uint32_t now_ms)
         }
         break;
     case '?': print_config(); break;
+    case 'M': cmd_mavlink();  break;
     default:
         Log_Printf("[CMD] unknown: %s\r\n", line);
         break;

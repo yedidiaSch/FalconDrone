@@ -102,6 +102,10 @@ controller/test/screens/
 bridge/sdkconfig
 bridge/sdkconfig.old
 
+# ESP-IDF WiFi telemetry (wifi_telemetry/) — generated config
+wifi_telemetry/sdkconfig
+wifi_telemetry/sdkconfig.old
+
 # Frame codec host test binary
 shared/rc_protocol/test/test_rc_frame
 !shared/rc_protocol/test/Makefile

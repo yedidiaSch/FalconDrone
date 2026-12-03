@@ -388,10 +388,8 @@ static void ControlTask_Run(void)
             FlightCtrl_Idle(NULL);
             FlightInput_Reset();
             s_reported_throttle_us = ESC_MIN_US;
-            if (Mav_IsActive()) {
-                const uint16_t idle[4] = { ESC_MIN_US, ESC_MIN_US, ESC_MIN_US, ESC_MIN_US };
-                Mav_Tick(now, arm, NULL, idle);   /* heartbeat keeps going, state CRITICAL */
-            }
+            const uint16_t idle[4] = { ESC_MIN_US, ESC_MIN_US, ESC_MIN_US, ESC_MIN_US };
+            Mav_Tick(now, arm, NULL, idle);   /* heartbeat keeps going, state CRITICAL */
             continue;
         }
 
@@ -429,9 +427,10 @@ static void ControlTask_Run(void)
 
         ESC_SetAllMotors(motors[0], motors[1], motors[2], motors[3]);
 
-        /* MAVLink mode: the streams replace the CSV and the tuning log. */
+        /* MAVLink streams on every MAVLink link (USB in MAVLink mode, and
+         * the USART1 radio link). On USB they replace the CSV and tuning log. */
+        Mav_Tick(now, arm, &s, motors);
         if (Mav_IsActive()) {
-            Mav_Tick(now, arm, &s, motors);
             continue;
         }
 
@@ -449,7 +448,7 @@ static void ControlTask_Run(void)
          * mode: 0 = rate, 1 = angle
          * rsp/psp: roll/pitch rate setpoints sent to the rate loop, deg/s */
         if ((now % TELEM_PERIOD_MS) == 0u) {
-            Log_Printf("%lu,%.1f,%.1f,%.1f,%.1f,%.1f,%u,%u,%u,%u,%u,%u,%u,%.1f,%.1f\r\n",
+            Log_Data("%lu,%.1f,%.1f,%.1f,%.1f,%.1f,%u,%u,%u,%u,%u,%u,%u,%.1f,%.1f\r\n",
                        (unsigned long)now,
                        s.roll,   s.pitch,
                        s.gyro_x, s.gyro_y, s.gyro_z,

@@ -1,0 +1,36 @@
+menu "FalconDrone WiFi telemetry"
+
+config FALCON_TELEM_SSID
+    string "WiFi network name (access point)"
+    default "FalconDrone"
+
+config FALCON_TELEM_PASSWORD
+    string "WiFi password (8+ characters, empty = open network)"
+    default "falcon1234"
+
+config FALCON_TELEM_CHANNEL
+    int "WiFi channel"
+    range 1 13
+    default 1
+    help
+        The nRF24 RC link sits on 2.508 GHz, above every WiFi channel, so any
+        channel works; 1 keeps the furthest away from it.
+
+config FALCON_TELEM_GCS_PORT
+    int "Ground station UDP port"
+    default 14550
+    help
+        QGroundControl listens on 14550. Until a ground station talks back,
+        telemetry is broadcast to this port on the access point's subnet.
+
+config FALCON_TELEM_LOCAL_PORT
+    int "Local UDP port"
+    default 14555
+
+config FALCON_TELEM_UART_BAUD
+    int "UART baud rate to the STM32"
+    default 115200
+    help
+        Must match MAV_RADIO_BAUD in the STM32 firmware (Core/Inc/mav_radio.h).
+
+endmenu

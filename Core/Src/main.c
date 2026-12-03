@@ -66,6 +66,9 @@ void MX_FREERTOS_Init(void);
 #include "imu_service.h"
 #include "reset_info.h"
 #include "watchdog.h"
+#ifdef FALCON_MAV_RADIO
+#include "mav_radio.h"
+#endif
 
 /* One-byte USART2 RX buffer for PC commands (re-armed after every byte). */
 static uint8_t s_uart_rx_byte;
@@ -83,6 +86,11 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
     if (huart->Instance == USART2) {
         Log_TxComplete();
     }
+#ifdef FALCON_MAV_RADIO
+    else if (huart->Instance == USART1) {
+        MavRadio_TxComplete();
+    }
+#endif
 }
 
 /**

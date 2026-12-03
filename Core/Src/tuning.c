@@ -190,7 +190,7 @@ bool Tuning_Log(uint32_t now_ms, const IMUData *imu, const FlightCmd *cmd,
         }
     }
 
-    Log_Printf("T,%lu,%u,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%u,%u\r\n",
+    Log_Data("T,%lu,%u,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%u,%u\r\n",
                (unsigned long)now_ms, (unsigned)s_segment,
                ref, sp, meas, ang,
                pid->p_term, pid->i_term, pid->d_term, pid->output,

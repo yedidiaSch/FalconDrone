@@ -15,7 +15,8 @@ carrier boards have arrived and gains are being tuned on a tethered rig, props o
  (sticks, ARM/MODE, OLED)  ◄── RcAck (arm, mode, link %) ──    │
                                                                │ ICM-20948 (I2C + DMA, 500 Hz)
  PC: QGroundControl / pymavlink ◄──MAVLink v2, USB──►          │ 4x ESC PWM (400 Hz)
- PC: telemetry.py / tuning tools ◄──CSV, USB (default)──►      ▼
+ PC: telemetry.py / tuning tools ◄──CSV, USB (default)──►      │
+ Laptop in the field ◄~~WiFi UDP~~ ESP32 ◄──MAVLink, USART1──  ▼
 ```
 
 FreeRTOS tasks (priority order):
@@ -36,7 +37,8 @@ FreeRTOS tasks (priority order):
 * **Radio link:** nRF24L01+ on SPI2 by default, or ESP-NOW through an ESP32 bridge on USART1
   (`shared/rc_protocol`, `controller/`, `bridge/`).
 * **Non-blocking I/O:** IMU over I2C DMA, logging through a FreeRTOS queue and UART DMA.
-* **MAVLink ground link:** QGroundControl / pymavlink on the ST-LINK USB port (below).
+* **MAVLink ground links:** QGroundControl / pymavlink on the ST-LINK USB port, and wirelessly
+  through a WiFi telemetry ESP32 in the field (below).
 * **Tuning workflow:** on-board step tests (`$s`), fast tuning log, and `tools/tune_analyze.py`.
 
 ## Hardware Stack
@@ -60,17 +62,29 @@ Board selection: `-DFALCON_BOARD=CARRIER` (default: ICM-20948 + nRF24) or `BREAD
 ## MAVLink Ground Station Link
 The pilot's RC link stays on the custom 10-byte nRF24 packet (`shared/rc_protocol`): small,
 low-latency, with its own failsafe. MAVLink v2 (common dialect, vendored in
-`Middlewares/Third_Party/mavlink`) is the drone ⇄ PC link on USART2, in `Core/Src/mav_link.c`:
+`Middlewares/Third_Party/mavlink`) is the drone ⇄ ground-station protocol, in
+`Core/Src/mav_link.c`, on two links — each its own MAVLink channel with its own sequence
+numbers, stream rates and parameter cursor:
+
+* **USB** (USART2, ST-LINK cable) — at the desk.
+* **Radio** (USART1 → `wifi_telemetry/` ESP32 → WiFi UDP 14550) — in the field. Join the
+  `FalconDrone` WiFi network and QGroundControl connects by itself. Built automatically with
+  the nRF24 RC radio (`FALCON_MAV_RADIO=AUTO`); any transparent serial telemetry radio (SiK)
+  works on the same pins. See `wifi_telemetry/README.md`.
+
+Both links carry:
 
 * **Streams:** HEARTBEAT 1 Hz, SYS_STATUS 1 Hz, ATTITUDE 50 Hz, SERVO_OUTPUT_RAW 10 Hz,
-  RC_CHANNELS 10 Hz; log lines go out as STATUSTEXT. Rates change with `MAV_CMD_SET_MESSAGE_INTERVAL`.
+  RC_CHANNELS 10 Hz; log lines go out as STATUSTEXT. `MAV_CMD_SET_MESSAGE_INTERVAL` changes the
+  rate on the link it arrives on.
 * **Parameters:** the 15 PID gains (`RATE_RLL_P` … `ANG_PIT_D`) and `TEL_MODE`, all REAL32.
+  A change is echoed on every link, so two ground stations stay in sync.
 * **Commands:** `COMPONENT_ARM_DISARM` (disarm only; arming stays on the RC switch / B1),
   `SET_MESSAGE_INTERVAL`, `REQUEST_MESSAGE`; an empty mission list for QGroundControl.
 
-USART2 talks either CSV (default; `telemetry.py` and the tuning tools) or MAVLink. Send `$M` to
-switch to MAVLink, set `TEL_MODE=0` to come back, or boot straight into MAVLink with
-`-DFALCON_TELEM=MAVLINK`.
+The USB port talks either CSV (default; `telemetry.py` and the tuning tools) or MAVLink. Send
+`$M` to switch it to MAVLink, set `TEL_MODE=0` to come back, or boot straight into MAVLink with
+`-DFALCON_TELEM=MAVLINK`. The radio link is always MAVLink, whatever the USB port does.
 
 ```bash
 # QGroundControl: connect to /dev/ttyACM0 at 115200 after '$M'. Or from the terminal:
@@ -78,8 +92,11 @@ venv/bin/python tools/mav_monitor.py --switch watch
 venv/bin/python tools/mav_monitor.py params
 venv/bin/python tools/mav_monitor.py set RATE_RLL_P 0.65
 
-# Without hardware: the same C module in a host test and a UDP simulator
-cd tools/mav_host_test && ../../venv/bin/python test_mav_link.py
+# In the field, over the WiFi telemetry ESP32:
+venv/bin/python tools/mav_monitor.py --port udpin:0.0.0.0:14550 watch
+
+# Without hardware: the same C code in host tests and a UDP simulator of the WiFi path
+cd tools/mav_host_test && ../../venv/bin/python test_mav_link.py && ../../venv/bin/python test_mav_split.py
 ../../venv/bin/python sim_drone.py        # QGroundControl connects on UDP 14550
 ```
 
@@ -100,12 +117,14 @@ forwards typed commands: `$t1350` throttle, `$m0`/`$m1` rate/angle, `$g rr 0.6 0
 ### Building and Flashing
 ```bash
 cmake --preset Debug            # options: -DFALCON_BOARD=CARRIER|BREADBOARD -DFALCON_TELEM=CSV|MAVLINK
+                                #          -DFALCON_MAV_RADIO=AUTO|ON|OFF
 cmake --build build/Debug
 st-flash --reset write build/Debug/falconDrone.bin 0x08000000
 venv/bin/python telemetry.py    # live dashboard (CSV mode)
 ```
 
-ESP32 firmware: see `controller/README.md` and `bridge/README.md` (`idf.py build flash`).
+ESP32 firmware (`idf.py build flash`): `controller/` (the RC), `wifi_telemetry/` (MAVLink over
+WiFi), `bridge/` (ESP-NOW RC link, the alternative to nRF24).
 
 ## Status and Next Steps
 * Bench validation on the carrier boards: IMU axis signs, mixer yaw signs, motor order.

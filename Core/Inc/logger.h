@@ -45,8 +45,8 @@ void Log_ProcessQueue(void);
  * This function copies the message to the queue and returns immediately.
  * The actual UART transmission happens in a separate low-priority task.
  * 
- * In MAVLink telemetry mode (mav_link.h) the text is sent as STATUSTEXT
- * instead of raw characters.
+ * The text also goes to every MAVLink link as STATUSTEXT (mav_link.h). While
+ * the USB port itself is in MAVLink mode, that is the only form it takes.
  *
  * @param msg Null-terminated string to log.
  * @return true if message was queued, false if queue is full.
@@ -61,6 +61,14 @@ bool Log_Print(const char* msg);
  * @return true if message was queued, false if queue is full.
  */
 bool Log_Printf(const char* fmt, ...);
+
+/**
+ * @brief Queue a formatted data line (CSV telemetry, tuning log) for the
+ *        USB port only — never sent as STATUSTEXT, dropped in MAVLink mode.
+ *
+ * @return true if queued.
+ */
+bool Log_Data(const char* fmt, ...);
 
 /**
  * @brief Queue a prepared message as is (binary-safe, e.g. a MAVLink frame).

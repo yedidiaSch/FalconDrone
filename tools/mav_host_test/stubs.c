@@ -27,14 +27,52 @@ bool Log_Enqueue(const LogMessage_t *m)
 }
 uint32_t Log_QueueSpace(void) { return s_queue_space; }
 
+/* Mirrors logger.c: every MAVLink link gets STATUSTEXT, USB gets raw text
+ * unless it is in MAVLink mode. */
 static bool emit_text(const char *t)
 {
-    if (Mav_IsActive()) { Mav_SendText(t); return true; }
+    Mav_SendText(t);
+    if (Mav_IsActive()) return true;
     size_t n = strlen(t);
     memcpy(&s_out[s_out_len], t, n);
     s_out_len += (uint32_t)n;
     return true;
 }
+bool Log_Data(const char *fmt, ...)
+{
+    if (Mav_IsActive()) return false;
+    char buf[LOG_MSG_MAX_LEN];
+    va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
+    size_t n = strlen(buf);
+    memcpy(&s_out[s_out_len], buf, n);
+    s_out_len += (uint32_t)n;
+    return true;
+}
+
+/* ── radio link transport (mav_radio.h) ── */
+static uint8_t  s_radio_out[1 << 20];
+static uint32_t s_radio_out_len;
+static uint8_t  s_radio_in[1 << 16];
+static uint32_t s_radio_in_len, s_radio_in_pos;
+static uint32_t s_radio_room = 1u << 30;
+static uint32_t s_radio_drops;
+bool MavRadio_Init(void) { return true; }
+bool MavRadio_Write(const uint8_t *d, uint16_t n)
+{
+    if (n > s_radio_room) { s_radio_drops++; return false; }
+    memcpy(&s_radio_out[s_radio_out_len], d, n);
+    s_radio_out_len += n;
+    return true;
+}
+uint16_t MavRadio_Read(uint8_t *dst, uint16_t max)
+{
+    uint16_t n = 0;
+    while (s_radio_in_pos < s_radio_in_len && n < max) dst[n++] = s_radio_in[s_radio_in_pos++];
+    return n;
+}
+void MavRadio_TxComplete(void) {}
+void MavRadio_Service(uint32_t now_ms) { (void)now_ms; }
+uint32_t MavRadio_TxDrops(void) { return s_radio_drops; }
 bool Log_Print(const char *msg) { return emit_text(msg); }
 bool Log_Printf(const char *fmt, ...)
 {
@@ -76,6 +114,22 @@ uint32_t test_take_output(uint8_t *dst, uint32_t max)
     return n;
 }
 void test_set_queue_space(uint32_t n) { s_queue_space = n; }
+uint32_t test_take_radio_output(uint8_t *dst, uint32_t max)
+{
+    uint32_t n = s_radio_out_len < max ? s_radio_out_len : max;
+    memcpy(dst, s_radio_out, n);
+    memmove(s_radio_out, s_radio_out + n, s_radio_out_len - n);
+    s_radio_out_len -= n;
+    return n;
+}
+void test_set_radio_room(uint32_t n) { s_radio_room = n; }
+void test_radio_rx(const uint8_t *b, uint32_t n, uint32_t now)
+{
+    s_radio_in_len = s_radio_in_pos = 0;
+    memcpy(s_radio_in, b, n);
+    s_radio_in_len = n;
+    Mav_Poll(s_arm, now);
+}
 void test_set_arm(int a) { s_arm = (ArmState_t)a; }
 int  test_disarm_calls(void) { return s_disarm_calls; }
 void test_set_mode(int m) { s_mode = (FlightMode_t)m; }

@@ -64,9 +64,10 @@ bool Log_Print(const char* msg)
     logMsg.data[len] = '\0';
     logMsg.len = (uint16_t)len;
 
-    /* MAVLink mode: text would corrupt the binary stream — send STATUSTEXT. */
+    /* MAVLink links get it as STATUSTEXT; the USB port gets the raw text
+     * only while it is not in MAVLink mode (text would corrupt the frames). */
+    Mav_SendText(logMsg.data);
     if (Mav_IsActive()) {
-        Mav_SendText(logMsg.data);
         return true;
     }
     
@@ -100,8 +101,8 @@ bool Log_Printf(const char* fmt, ...)
     
     logMsg.len = (uint16_t)len;
 
+    Mav_SendText(logMsg.data);
     if (Mav_IsActive()) {
-        Mav_SendText(logMsg.data);
         return true;
     }
 
@@ -111,6 +112,29 @@ bool Log_Printf(const char* fmt, ...)
     }
     
     return false;
+}
+
+/**
+ * @brief Queue a formatted data line for the USB port only.
+ */
+bool Log_Data(const char* fmt, ...)
+{
+    if (Mav_IsActive()) {
+        return false;   /* the USB port talks MAVLink now */
+    }
+    LogMessage_t logMsg;
+    va_list args;
+    va_start(args, fmt);
+    int len = vsnprintf(logMsg.data, LOG_MSG_MAX_LEN, fmt, args);
+    va_end(args);
+    if (len < 0) {
+        return false;
+    }
+    if (len >= LOG_MSG_MAX_LEN) {
+        len = LOG_MSG_MAX_LEN - 1;
+    }
+    logMsg.len = (uint16_t)len;
+    return osMessageQueuePut(logQueueHandle, &logMsg, 0, 0) == osOK;
 }
 
 /**

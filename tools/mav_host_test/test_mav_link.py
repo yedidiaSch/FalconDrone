@@ -23,12 +23,13 @@ def build():
     """Compile mav_link.c + stubs.c into libmavtest.so with the host compiler."""
     out = os.path.join(HERE, "libmavtest.so")
     srcs = [os.path.join(ROOT, "Core/Src/mav_link.c"), os.path.join(HERE, "stubs.c")]
-    deps = srcs + [os.path.join(ROOT, "Core/Inc/mav_link.h"), os.path.join(HERE, "stubs/main.h")]
+    deps = srcs + [os.path.join(ROOT, "Core/Inc/mav_link.h"), os.path.join(ROOT, "Core/Inc/mav_radio.h"),
+                   os.path.join(HERE, "stubs/main.h"), os.path.abspath(__file__)]
     if os.path.exists(out) and all(os.path.getmtime(out) >= os.path.getmtime(d) for d in deps):
         return out
     inc = ["stubs", "Core/Inc", "shared/rc_protocol/include", "Middlewares/Third_Party/mavlink"]
     cmd = (["cc", "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter",
-            "-Werror", "-fPIC", "-shared", "-o", out]
+            "-Werror", "-fPIC", "-shared", "-DFALCON_MAV_RADIO", "-o", out]
            + [f"-I{os.path.join(HERE, i) if i == 'stubs' else os.path.join(ROOT, i)}" for i in inc]
            + srcs + ["-lm"])
     subprocess.run(cmd, check=True)
@@ -39,6 +40,7 @@ lib = ctypes.CDLL(build())
 lib.test_get_gain.restype = ctypes.c_float
 lib.test_tick.argtypes = [ctypes.c_uint32, ctypes.c_int] + [ctypes.c_float] * 5
 lib.Mav_IsActive.restype = ctypes.c_bool
+lib.Log_Data.argtypes = [ctypes.c_char_p]
 
 RC_LINK_NONE, RC_LINK_UP, RC_LINK_LOST = 0, 1, 2   # rc_link.h order
 ARMED = 1
@@ -46,25 +48,26 @@ PARAM_COUNT = 16
 
 
 class Gcs:
-    """pymavlink encoder (sysid 255, like QGC) + decoder for the drone output."""
+    """pymavlink encoder (sysid 255, like QGC) + decoder for one link's output.
+    link="usb" is USART2 (needs MAVLink mode), link="radio" is USART1."""
 
-    def __init__(self):
+    def __init__(self, link="usb"):
         self.enc = mavlink2.MAVLink(None, srcSystem=255, srcComponent=190)
         self.dec = mavlink2.MAVLink(None)
         self.dec.robust_parsing = False
+        self.rx = lib.test_rx if link == "usb" else lib.test_radio_rx
+        self.take = lib.test_take_output if link == "usb" else lib.test_take_radio_output
 
     def send(self, msg, now=0):
-        data = bytes(msg.pack(self.enc))
-        buf = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
-        lib.test_rx(buf, len(data), now)
+        self.send_raw(bytes(msg.pack(self.enc)), now)
 
     def send_raw(self, data, now=0):
-        buf = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
-        lib.test_rx(buf, len(data), now)
+        buf = (ctypes.c_uint8 * max(1, len(data))).from_buffer_copy(data or b"\0")
+        self.rx(buf, len(data), now)
 
     def output(self):
         buf = (ctypes.c_uint8 * (1 << 20))()
-        n = lib.test_take_output(buf, len(buf))
+        n = self.take(buf, len(buf))
         return bytes(buf[:n])
 
     def frames(self):
@@ -84,22 +87,31 @@ def of(msgs, kind):
     return [m for m in msgs if m.get_type() == kind]
 
 
-def setup_active(gcs):
+def drain():
+    Gcs("usb").output()
+    Gcs("radio").output()
+
+
+def setup_active(gcs=None, usb=True):
+    """Fresh links (default rates, no GCS), empty outputs, USB in MAVLink mode."""
     lib.Mav_SetActive(False)
-    gcs.output()
+    lib.Mav_Init()
     lib.test_set_queue_space(16)
+    lib.test_set_radio_room(1 << 30)
     lib.test_set_arm(0)
-    lib.Mav_SetActive(True)
+    lib.test_set_mode(0)
+    if usb:
+        lib.Mav_SetActive(True)
+    drain()
 
 
 # ── tests ─────────────────────────────────────────────────────────────────
 
-def test_inactive_sends_nothing():
-    gcs = Gcs()
-    lib.Mav_SetActive(False)
-    gcs.output()
+def test_usb_in_csv_mode_gets_no_frames():
+    setup_active(usb=False)
     tick_range(0, 1000)
-    assert gcs.output() == b""
+    assert Gcs("usb").output() == b""
+    assert of(Gcs("radio").frames(), "HEARTBEAT")         # the radio link always runs
 
 
 def test_streams_and_rates():
@@ -324,7 +336,7 @@ def test_gcs_heartbeat_detection():
     setup_active(gcs)
     gcs.send(mavlink2.MAVLink_heartbeat_message(mavlink2.MAV_TYPE_GCS, mavlink2.MAV_AUTOPILOT_INVALID,
                                                 0, 0, 0, 3), now=60_000)
-    assert "GCS connected" in of(gcs.frames(), "STATUSTEXT")[0].text
+    assert "GCS connected on USB" in of(gcs.frames(), "STATUSTEXT")[0].text
     gcs.send_raw(b"", now=66_000)
     assert "lost" in of(gcs.frames(), "STATUSTEXT")[0].text
 
@@ -337,8 +349,100 @@ def test_tel_mode_zero_returns_to_csv():
     assert not lib.Mav_IsActive()
     msgs = gcs.dec.parse_buffer(data[:data.index(b"[MAV]")]) or []
     assert of(msgs, "PARAM_VALUE")[0].param_value == 0.0      # reply goes out first, as MAVLink
-    assert data.endswith(b"back to CSV telemetry\r\n")         # then plain text again
+    assert data.endswith(b"USB back to CSV telemetry\r\n")     # then plain text again
 
+
+# ── two links ────────────────────────────────────────────────────────────
+
+def test_radio_link_in_csv_mode():
+    """USB in CSV mode: text goes raw to USB and as STATUSTEXT to the radio;
+    CSV data lines (Log_Data) never reach the radio."""
+    setup_active(usb=False)
+    radio = Gcs("radio")
+    lib.Log_Print(b"[ARM] ARMED\r\n")
+    lib.Log_Data(b"1234,1.0,2.0\r\n")
+    usb_text = Gcs("usb").output()
+    assert usb_text == b"[ARM] ARMED\r\n1234,1.0,2.0\r\n"
+    msgs = radio.frames()
+    assert [m.text for m in of(msgs, "STATUSTEXT")] == ["[ARM] ARMED"]
+
+    tick_range(1000, 2000)
+    msgs = radio.frames()
+    assert len(of(msgs, "HEARTBEAT")) == 1 and 49 <= len(of(msgs, "ATTITUDE")) <= 51
+    seqs = [m.get_seq() for m in msgs]
+    assert all((b - a) % 256 == 1 for a, b in zip(seqs, seqs[1:]))
+
+
+def test_links_have_independent_sequences():
+    setup_active()
+    tick_range(2000, 3000)
+    for link in ("usb", "radio"):
+        msgs = Gcs(link).frames()
+        assert len(of(msgs, "ATTITUDE")) >= 49
+        seqs = [m.get_seq() for m in msgs]
+        assert all((b - a) % 256 == 1 for a, b in zip(seqs, seqs[1:])), link
+
+
+def test_replies_go_to_the_asking_link():
+    setup_active()
+    radio, usb = Gcs("radio"), Gcs("usb")
+    radio.send(mavlink2.MAVLink_param_request_read_message(1, 1, b"", 3))
+    assert of(radio.frames(), "PARAM_VALUE")[0].param_index == 3
+    assert usb.frames() == []
+
+    radio.send(mavlink2.MAVLink_command_long_message(1, 1, mavlink2.MAV_CMD_REQUEST_MESSAGE, 0,
+                                                     mavlink2.MAVLINK_MSG_ID_AUTOPILOT_VERSION, 0, 0, 0, 0, 0, 0))
+    assert of(radio.frames(), "AUTOPILOT_VERSION")
+    assert usb.frames() == []
+
+    radio.send(mavlink2.MAVLink_param_request_list_message(1, 1))
+    tick_range(3000, 3300)
+    assert len(of(radio.frames(), "PARAM_VALUE")) == PARAM_COUNT
+    assert not of(usb.frames(), "PARAM_VALUE")
+
+
+def test_param_set_is_echoed_on_every_link():
+    setup_active()
+    radio, usb = Gcs("radio"), Gcs("usb")
+    radio.send(mavlink2.MAVLink_param_set_message(1, 1, b"RATE_YAW_P", 1.7, mavlink2.MAV_PARAM_TYPE_REAL32))
+    for g in (radio, usb):
+        pv = of(g.frames(), "PARAM_VALUE")
+        assert len(pv) == 1 and abs(pv[0].param_value - 1.7) < 1e-6
+
+
+def test_message_interval_is_per_link():
+    setup_active()
+    radio, usb = Gcs("radio"), Gcs("usb")
+    tick_range(4000, 4002)
+    drain()
+    radio.send(mavlink2.MAVLink_command_long_message(1, 1, mavlink2.MAV_CMD_SET_MESSAGE_INTERVAL, 0,
+                                                     mavlink2.MAVLINK_MSG_ID_ATTITUDE, 200_000, 0, 0, 0, 0, 0),
+               now=4002)
+    assert of(radio.frames(), "COMMAND_ACK")[0].result == mavlink2.MAV_RESULT_ACCEPTED
+    tick_range(4002, 5002)
+    assert 4 <= len(of(radio.frames(), "ATTITUDE")) <= 6     # 5 Hz on the radio
+    assert 49 <= len(of(usb.frames(), "ATTITUDE")) <= 51     # USB still 50 Hz
+
+
+def test_full_radio_drops_whole_frames_only():
+    setup_active(usb=False)
+    lib.test_set_radio_room(20)                 # smaller than any frame (HEARTBEAT is 21 B)
+    tick_range(6000, 6100)
+    assert Gcs("radio").output() == b""
+    lib.test_set_radio_room(1 << 30)
+    tick_range(6100, 7200)
+    assert of(Gcs("radio").frames(), "HEARTBEAT")
+
+
+def test_tel_mode_from_radio_turns_usb_mavlink_on():
+    setup_active(usb=False)
+    Gcs("radio").send(mavlink2.MAVLink_param_set_message(1, 1, b"TEL_MODE", 1.0,
+                                                         mavlink2.MAV_PARAM_TYPE_REAL32))
+    assert lib.Mav_IsActive()
+    assert of(Gcs("radio").frames(), "PARAM_VALUE")[0].param_value == 1.0
+
+
+lib.Mav_Init()
 
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]

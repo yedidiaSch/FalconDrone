@@ -138,6 +138,29 @@ elseif(NOT FALCON_TELEM STREQUAL "CSV")
     message(FATAL_ERROR "FALCON_TELEM must be CSV or MAVLINK, got '${FALCON_TELEM}'")
 endif()
 
+# Wireless MAVLink on USART1 (PA9/PA10) to the WiFi telemetry ESP32
+# (wifi_telemetry/) or any serial telemetry radio. USART1 is the ESP-NOW
+# bridge's port, so this needs the nRF24 RC radio. AUTO = on with nRF24.
+set(FALCON_MAV_RADIO "AUTO" CACHE STRING "MAVLink radio link on USART1: AUTO, ON or OFF")
+set_property(CACHE FALCON_MAV_RADIO PROPERTY STRINGS AUTO ON OFF)
+if(FALCON_MAV_RADIO STREQUAL "AUTO")
+    if(board_radio STREQUAL "NRF24")
+        set(mav_radio ON)
+    else()
+        set(mav_radio OFF)
+    endif()
+else()
+    set(mav_radio ${FALCON_MAV_RADIO})
+endif()
+if(mav_radio AND board_radio STREQUAL "BRIDGE")
+    message(FATAL_ERROR "FALCON_MAV_RADIO needs USART1, which the BRIDGE RC radio uses")
+endif()
+if(mav_radio)
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE Core/Src/mav_radio.c)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE FALCON_MAV_RADIO)
+endif()
+message(STATUS "FalconDrone telemetry: USB boots ${FALCON_TELEM}, MAVLink radio on USART1: ${mav_radio}")
+
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
